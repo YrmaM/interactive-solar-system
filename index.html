@@ -1,0 +1,870 @@
+﻿<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Interactive Solar System</title>
+  <style>
+    html, body { margin:0; height:100%; overflow:hidden; background:#000; font-family:system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    #hud {
+      position:fixed; left:14px; top:14px; width:280px;
+      background:rgba(20,20,20,.82); color:#eaeaea;
+      border:1px solid rgba(255,255,255,.08);
+      border-radius:10px; padding:12px 12px 10px 12px;
+      box-shadow:0 10px 30px rgba(0,0,0,.45);
+      user-select:none;
+    }
+    #hud h3 { margin:0 0 8px 0; font-size:13px; font-weight:600; opacity:.95; }
+    .row { display:grid; grid-template-columns: 1fr 52px; gap:10px; align-items:center; margin:6px 0; }
+    .row label { font-size:12px; opacity:.92; }
+    .row input[type="range"] { width:100%; }
+    .val { font-variant-numeric:tabular-nums; text-align:right; font-size:12px; opacity:.9; }
+    .check { display:flex; align-items:center; gap:10px; margin-top:8px; }
+    .check label { font-size:12px; opacity:.92; }
+    #divider {
+      position:fixed; top:0; bottom:0; left:50%;
+      width:2px; background:rgba(255,255,255,.65);
+      transform:translateX(-1px);
+      pointer-events:none;
+    }
+    canvas { display:block; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <h3>Interactive Solar System</h3>
+
+    <div class="row">
+      <label for="speed">Velocidade global</label>
+      <div class="val" id="speedV">1.00</div>
+      <input id="speed" type="range" min="0" max="2" step="0.01" value="0.72">
+    </div>
+
+    <div class="row">
+      <label for="zoom">Zoom</label>
+      <div class="val" id="zoomV">1.00</div>
+      <input id="zoom" type="range" min="0.4" max="2.5" step="0.01" value="2.2">
+    </div>
+
+    <div class="row">
+      <label for="orbitMorph">Ã“rbitas: elipse - cÃ­rculo</label>
+      <div class="val" id="orbitMorphV">0.25</div>
+      <input id="orbitMorph" type="range" min="0" max="1" step="0.01" value="0.25">
+    </div>
+
+    <div class="row">
+      <label for="maskSize">Tamanho da mÃ¡scara</label>
+      <div class="val" id="maskSizeV">0.42</div>
+      <input id="maskSize" type="range" min="0.15" max="1.2" step="0.01" value="0.42">
+    </div>
+
+    <div class="row">
+      <label for="maskX">Centro X (mÃ¡scara)</label>
+      <div class="val" id="maskXV">0.10</div>
+      <input id="maskX" type="range" min="-1" max="1" step="0.01" value="0.10">
+    </div>
+
+    <div class="row">
+      <label for="maskY">Centro Y (mÃ¡scara)</label>
+      <div class="val" id="maskYV">-0.10</div>
+      <input id="maskY" type="range" min="-1" max="1" step="0.01" value="-0.10">
+    </div>
+
+    <div class="check">
+      <input id="maskCircle" type="checkbox" checked />
+      <label for="maskCircle">MÃ¡scara: cÃ­rculo (off = rect)</label>
+    </div>
+  </div>
+
+  <div id="divider"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js"></script>
+  <script>
+
+  // ------------------------------------------------------------
+  // FunÃ§Ãµes auxiliares GLSL para geraÃ§Ã£o de ruÃ­do procedural
+  // Utilizadas na criaÃ§Ã£o de texturas orgÃ¢nicas (planetas, sol)
+  // ------------------------------------------------------------
+
+const GLSL_NOISE = `
+  // FunÃ§Ã£o hash simples 1D
+  float hash11(float p){
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+  }
+
+  // FunÃ§Ã£o hash 3D
+  float hash31(vec3 p3){
+    p3  = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  // RuÃ­do contÃ­nuo 3D (value noise)
+  float noise3(vec3 x){
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+
+    float n000 = hash31(i + vec3(0,0,0));
+    float n100 = hash31(i + vec3(1,0,0));
+    float n010 = hash31(i + vec3(0,1,0));
+    float n110 = hash31(i + vec3(1,1,0));
+    float n001 = hash31(i + vec3(0,0,1));
+    float n101 = hash31(i + vec3(1,0,1));
+    float n011 = hash31(i + vec3(0,1,1));
+    float n111 = hash31(i + vec3(1,1,1));
+
+    float n00 = mix(n000, n100, f.x);
+    float n10 = mix(n010, n110, f.x);
+    float n01 = mix(n001, n101, f.x);
+    float n11 = mix(n011, n111, f.x);
+
+    float n0 = mix(n00, n10, f.y);
+    float n1 = mix(n01, n11, f.y);
+
+    return mix(n0, n1, f.z);
+  }
+
+  // Fractal Brownian Motion (soma de vÃ¡rias oitavas de ruÃ­do)
+  float fbm(vec3 p){
+    float v = 0.0;
+    float a = 0.5;
+
+    for(int i = 0; i < 5; i++){
+      v += a * noise3(p);
+      p *= 2.02;
+      a *= 0.5;
+    }
+    return v;
+  }
+`;
+
+const VTX = `
+  varying vec3 vN_obj; // normal em espaÃ§o do objeto (texturas)
+  varying vec3 vN_ws;  // normal em espaÃ§o do mundo (iluminaÃ§Ã£o)
+  varying vec3 vP_ws;  // posiÃ§Ã£o em espaÃ§o do mundo
+
+  void main(){
+    // Normal do vÃ©rtice em espaÃ§o local do objeto
+    vN_obj = normalize(normal);
+
+    // TransformaÃ§Ã£o da normal para espaÃ§o do mundo
+    vN_ws = normalize(mat3(modelMatrix) * normal);
+
+    // PosiÃ§Ã£o do vÃ©rtice em espaÃ§o do mundo
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vP_ws = wp.xyz;
+
+    // ProjeÃ§Ã£o final do vÃ©rtice
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+function makePlanetMaterial(kind){
+  // Shader de fragmento responsÃ¡vel pela aparÃªncia procedural dos corpos celestes
+  const FRAG = `
+    precision highp float;
+
+    // -----------------------------
+    // Varyings provenientes do vertex shader
+    // -----------------------------
+    varying vec3 vN_obj;   // normal em OBJECT SPACE (textura)
+    varying vec3 vN_ws;    // normal em WORLD SPACE (luz)
+    varying vec3 vP_ws;    // posiÃ§Ã£o em WORLD SPACE
+
+    // -----------------------------
+    // Uniforms globais
+    // -----------------------------
+    uniform float uTime;       // tempo global de animaÃ§Ã£o
+    uniform vec3  uLightDir;   // direÃ§Ã£o da luz principal
+    uniform float uTopView;    // interpolaÃ§Ã£o entre vista frontal e vista de topo
+
+    ${GLSL_NOISE}
+
+    // -----------------------------
+    // Modelo de iluminaÃ§Ã£o simples
+    // Difuso + especular ajustado por rugosidade
+    // -----------------------------
+    vec3 shade(vec3 base, float rough){
+      vec3 N = normalize(vN_ws);
+      vec3 L = normalize(uLightDir);
+      vec3 V = normalize(cameraPosition - vP_ws);
+      vec3 H = normalize(L + V);
+
+      float ndl = max(dot(N, L), 0.0);
+      float ndh = max(dot(N, H), 0.0);
+
+      float specPow = mix(80.0, 12.0, rough);
+      float spec = pow(ndh, specPow) * (0.35 + 0.65 * (1.0 - rough));
+
+      return base * (0.18 + 0.82 * ndl) + spec;
+    }
+
+    void main(){
+      vec3 Nobj = normalize(vN_obj);
+
+      // Coordenadas esfÃ©ricas â€” vista frontal
+      float latFront = asin(clamp(Nobj.y, -1.0, 1.0));
+      float lonFront = atan(Nobj.z, Nobj.x);
+
+      // Coordenadas esfÃ©ricas â€” vista de topo
+      float latTop = asin(clamp(Nobj.z, -1.0, 1.0));
+      float lonTop = atan(Nobj.x, Nobj.y);
+
+      // InterpolaÃ§Ã£o entre vistas
+      float lat = mix(latFront, latTop, uTopView);
+      float lon = mix(lonFront, lonTop, uTopView);
+
+      vec3 base = vec3(1.0);
+      float rough = 0.6;
+
+      // ============================================================
+      // kind == 0 â†’ Estrela / Sol (textura lava / plasma)
+      // ============================================================
+      if (${kind} == 0) {
+
+        float t = uTime * 0.25;
+
+        // EspaÃ§o radial normalizado
+        vec3 p = normalize(vN_obj) * 2.0;
+
+        // RuÃ­do de baixa frequÃªncia
+        float n1 = fbm(p + vec3(0.0, 0.0, t));
+
+        // RuÃ­do de alta frequÃªncia
+        float n2 = fbm(p * 2.5 - vec3(0.0, t * 0.6, 0.0));
+
+        float plasma = n1 + 0.6 * n2;
+
+        float veins = abs(n1 - n2);
+        veins = smoothstep(0.05, 0.35, veins);
+
+        plasma = smoothstep(0.28, 0.85, plasma);
+        plasma = pow(plasma, 1.25);
+
+        float lava = clamp(plasma + veins * 0.65, 0.0, 1.0);
+
+        vec3 dark = vec3(1.0, 0.60, 0.35);
+        vec3 mid  = vec3(1.0, 0.32, 0.00);
+        vec3 hot  = vec3(0.65, 0.18, 0.06);
+
+        base = mix(dark, mid, lava);
+        base = mix(base, hot, pow(lava, 2.4));
+
+        float pulse = 0.9 + 0.1 * sin(uTime * 1.5);
+        base *= pulse;
+
+        gl_FragColor = vec4(base, 1.0);
+        return;
+      }
+
+      // ============================================================
+      // kind == 1 â†’ Planeta azul (polos gelados)
+      // ============================================================
+      else if (${kind} == 1) {
+
+        float pole = abs(Nobj.y);
+        float mask = smoothstep(0.45, 0.80, pole);
+
+        vec3 equatorBlue = vec3(0.08, 0.30, 0.85);
+        vec3 polarWhite  = vec3(0.95, 0.97, 1.00);
+
+        base = mix(equatorBlue, polarWhite, mask);
+        rough = 0.15;
+      }
+
+      // ============================================================
+      // kind == 2 â†’ Planeta com bandas dinÃ¢micas
+      // ============================================================
+      else if (${kind} == 2) {
+
+        float bands;
+
+        if (uTopView < 0.5) {
+          float k = 8.0;
+          float tilt = 1.3;
+          bands = sin(lon * k + lat * tilt);
+        } else {
+          float k = 12.0;
+          float a = atan(Nobj.x, Nobj.z);
+          bands = sin(a * k);
+        }
+
+        bands = abs(bands);
+        bands = smoothstep(0.25, 0.65, bands);
+
+        float pulse = 0.5 + 0.5 * sin(uTime * 2.4);
+        bands = mix(1.0, bands, pulse);
+
+        vec3 yellow = vec3(1.00, 0.85, 0.20);
+        vec3 red    = vec3(0.85, 0.10, 0.05);
+
+        base = mix(red, yellow, bands);
+        rough = 0.25;
+      }
+
+      // ============================================================
+      // kind == 3 â†’ Planeta verde (rede celular / Worley)
+      // ============================================================
+      else if (${kind} == 3) {
+
+        vec2 p = vec2(lon, lat) * 3.0;
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+
+        float d1 = 10.0;
+        float d2 = 10.0;
+
+        for (int y = 0; y < 3; y++) {
+          for (int x = 0; x < 3; x++) {
+            vec2 g = vec2(float(x - 1), float(y - 1));
+            vec2 cell = i + g;
+
+            vec2 o = vec2(
+              hash11(dot(cell, vec2(127.1, 311.7))),
+              hash11(dot(cell, vec2(269.5, 183.3)))
+            );
+
+            vec2 r = g + o - f;
+            float d = dot(r, r);
+
+            if (d < d1) {
+              d2 = d1;
+              d1 = d;
+            } else if (d < d2) {
+              d2 = d;
+            }
+          }
+        }
+
+        float edge = d2 - d1;
+        float lines = smoothstep(0.01, 0.09, edge);
+
+        float dots = smoothstep(0.025, 0.0, d1);
+        lines = pow(lines, 0.75);
+        dots  = pow(dots, 2.2);
+
+        vec3 darkGreen = vec3(0.01, 0.08, 0.05);
+        vec3 lineGreen = vec3(0.10, 0.55, 0.30);
+        vec3 dotGreen  = vec3(0.20, 0.85, 0.55);
+
+        base = mix(lineGreen, darkGreen, lines);
+        base = mix(base, dotGreen, dots * 0.5);
+        rough = 0.75;
+      }
+
+      // ============================================================
+      // Outros casos â†’ luas rochosas
+      // ============================================================
+      else {
+        float n = fbm(vec3(lon * 5.0, lat * 5.0, 0.0));
+        base = mix(vec3(0.25), vec3(0.75), n);
+        rough = 0.85;
+      }
+
+      vec3 col = shade(base, rough);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `;
+
+      return new THREE.ShaderMaterial({
+        // Vertex shader comum a todos os corpos
+        vertexShader: VTX,
+        fragmentShader: FRAG,
+        uniforms: {
+          uTime: { value: 0 },  // Tempo global para animaÃ§Ãµes procedurais
+          uLightDir: { value: new THREE.Vector3(0.6,0.35,0.2).normalize() },
+          uTopView: { value: 0.0 }  
+        }
+      });
+    }
+
+  // ============================================================
+  // Renderer e configuraÃ§Ã£o de ecrÃ£ (dois viewports)
+  // ============================================================
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setClearColor(0x000000, 1);
+    renderer.autoClear = true;
+    document.body.appendChild(renderer.domElement);
+
+  // ============================================================
+  // Cena principal (sistema planetÃ¡rio)
+  // ============================================================
+
+    const scene = new THREE.Scene();
+
+  // ============================================================
+  // Fundo estrelado (campo de estrelas simples)
+  // ============================================================
+
+    const stars = (() => {
+      const g = new THREE.BufferGeometry();
+      const N = 1800;
+      const pos = new Float32Array(N*3);
+
+      for(let i=0;i<N;i++){
+
+        // DistribuiÃ§Ã£o aleatÃ³ria numa esfera de grande raio
+        const r = 200 + Math.random()*200;
+        const u = Math.random();
+        const v = Math.random();
+
+        const theta = 2*Math.PI*u;
+        const phi = Math.acos(2*v - 1);
+
+        pos[i*3+0] = r*Math.sin(phi)*Math.cos(theta);
+        pos[i*3+1] = r*Math.cos(phi);
+        pos[i*3+2] = r*Math.sin(phi)*Math.sin(theta);
+      }
+
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      const m = new THREE.PointsMaterial({ size: 0.7, sizeAttenuation: true, transparent: true, opacity: 0.9 });
+      const p = new THREE.Points(g, m);
+      return p;
+    })();
+    scene.add(stars);
+
+  // ============================================================
+  // Hierarquia do sistema (estrela â†’ planetas â†’ luas)
+  // ============================================================
+
+    const root = new THREE.Group();
+    scene.add(root);
+
+  // ============================================================
+  // Geometria base comum (esfera)
+  // ============================================================
+    const sphere = new THREE.SphereGeometry(1, 64, 48);
+
+  // ============================================================
+  // Estrela central (Sol)
+  // ============================================================
+    const star = new THREE.Mesh(sphere, makePlanetMaterial(0));
+    star.scale.setScalar(2.2);
+    root.add(star);
+
+  // ============================================================
+  // FunÃ§Ã£o utilitÃ¡ria para criar planetas
+  // ============================================================
+
+    function makePlanet({ radius, size, kind, spin, orbitSpeed, y=0 }) {
+      const pivot = new THREE.Group();
+      pivot.position.set(0, 0, 0);
+
+      const mesh = new THREE.Mesh(sphere, makePlanetMaterial(kind));
+      mesh.position.set(radius, y, 0);
+      mesh.scale.setScalar(size);
+      pivot.add(mesh);
+
+      return { pivot, mesh, radius, spin, orbitSpeed, angle: 0 };
+    }
+
+  // ============================================================
+  // CriaÃ§Ã£o dos planetas
+  // ============================================================  
+
+    const pBlue   = makePlanet({ radius: 4.2, size: 0.70, kind: 1, spin: 0.9, orbitSpeed: 0.85 });
+    const pBand   = makePlanet({ radius: 7.0, size: 1.05, kind: 2, spin: 0.7, orbitSpeed: 0.55 });
+    const pGreen  = makePlanet({ radius: 10.2, size: 0.85, kind: 3, spin: 0.6, orbitSpeed: 0.35 });
+
+    root.add(pBlue.pivot, pBand.pivot, pGreen.pivot);
+
+  // ============================================================
+  // Luas do planeta com bandas
+  // ============================================================
+
+    const moon1Pivot = new THREE.Group();
+    const moon2Pivot = new THREE.Group();
+    pBand.mesh.add(moon1Pivot, moon2Pivot);
+
+    const moonMat = makePlanetMaterial(4);
+    const moon1 = new THREE.Mesh(sphere, moonMat);
+    const moon2 = new THREE.Mesh(sphere, moonMat);
+    moon1.scale.setScalar(0.22); moon2.scale.setScalar(0.18);
+    moon1.position.set(1.2, 0, 0);
+    moon2.position.set(1.7, 0, 0);
+    moon1Pivot.add(moon1);
+    moon2Pivot.add(moon2);
+
+    
+  // ============================================================
+  // RepresentaÃ§Ã£o visual das Ã³rbitas (apenas vista frontal)
+  // ============================================================
+
+    const orbitGroup = new THREE.Group();
+    scene.add(orbitGroup);
+
+    function makeOrbitLine(radius){
+      const pts = [];
+      const seg = 240;
+      for(let i=0;i<=seg;i++){
+        const a = (i/seg)*Math.PI*2;
+        pts.push(new THREE.Vector3(Math.cos(a)*radius, 0, Math.sin(a)*radius));
+      }
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      const m = new THREE.LineBasicMaterial({ transparent:true, opacity:0.35 });
+      return new THREE.Line(g, m);
+    }
+
+    const orbitBlue  = makeOrbitLine(pBlue.radius);
+    const orbitBand  = makeOrbitLine(pBand.radius);
+    const orbitGreen = makeOrbitLine(pGreen.radius);
+    orbitGroup.add(orbitBlue, orbitBand, orbitGreen);
+
+
+  // ============================================================
+  // InterpolaÃ§Ã£o entre Ã³rbita elÃ­ptica e circular
+  // ============================================================
+
+    function updateOrbitMorph(m){
+      // m=0: elipse (achatada); m=1: cÃ­rculo
+      // Fazemos a "elipse" por escala nÃ£o-uniforme no plano XZ.
+      const sZ = THREE.MathUtils.lerp(0.55, 1.0, m);
+      orbitGroup.scale.set(1.0, 1.0, sZ);
+    }
+
+  // ============================================================
+  // CÃ¢maras
+  // ============================================================
+
+  // CÃ¢mara da vista esquerda (perspetiva)
+  // Utilizada para a visualizaÃ§Ã£o frontal do sistema planetÃ¡rio
+
+    const camLeft = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camLeft.position.set(16, 10, 16);
+    camLeft.lookAt(0, 0, 0);
+
+  // CÃ¢mara da vista direita (ortogrÃ¡fica)
+  // Representa a vista de topo do sistema
+
+    const camRight = new THREE.OrthographicCamera(-12, 12, 12, -12, 0.1, 1000);
+    camRight.position.set(0, 25, 0);   // acima do sistema
+    camRight.up.set(0, 0, -1);         // eixo Z para cima no ecrÃ£
+    camRight.lookAt(0, 0, 0);
+
+
+  // ============================================================
+  // FunÃ§Ã£o de zoom global
+  // Aplica zoom coerente Ã s duas cÃ¢maras
+  // ============================================================
+
+    function applyZoom(z){
+
+  // Ajuste da cÃ¢mara perspetiva (escala da posiÃ§Ã£o)
+      const baseL = new THREE.Vector3(16, 10, 16);
+      camLeft.position.copy(baseL).multiplyScalar(1.0 / z);
+      camLeft.updateProjectionMatrix();
+  // Ajuste da cÃ¢mara ortogrÃ¡fica (volume de visÃ£o)
+      const s = 12 / z;
+      camRight.left = -s; camRight.right = s;
+      camRight.top = s;  camRight.bottom = -s;
+      camRight.updateProjectionMatrix();
+    }
+
+  // ============================================================
+  // Render target para o viewport direito
+  // Utilizado para aplicar mÃ¡scara na vista de topo
+  // ============================================================
+
+    let rt = null;
+    let vpLeftW = 0;
+    let vpRightW = 0;
+    let vpH = 0;
+
+  // ============================================================
+  // Cena de composiÃ§Ã£o (post-process)
+  // Renderiza um quad com mÃ¡scara sobre a vista direita
+  // ============================================================
+
+    const quadScene = new THREE.Scene();
+    const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  // ============================================================
+  // Material de mÃ¡scara (shader)
+  // Controla a Ã¡rea visÃ­vel da vista de topo
+  // ============================================================    
+
+    const maskMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uTex: { value: null },
+        uCenter: { value: new THREE.Vector2(0.1, -0.1) },  
+        uSize: { value: 0.42 },                            
+        uCircle: { value: 1 },
+        uAspect: { value: 1.0 },                          
+        uAlpha: { value: 0.65 }
+      },
+
+    // ============================================================
+    // Shader de composiÃ§Ã£o (mÃ¡scara do viewport direito)
+    // ============================================================      
+      vertexShader: `
+        varying vec2 vUv;
+        void main(){  
+          vUv = uv;                                     // Coordenadas UV do quad em espaÃ§o normalizado
+          gl_Position = vec4(position.xy, 0.0, 1.0);    // Quad em espaÃ§o de ecrÃ£ (NDC)
+        }
+      `,
+
+      fragmentShader: `
+        precision highp float;
+        varying vec2 vUv;
+        uniform sampler2D uTex;                        // Textura renderizada previamente (vista de topo)
+
+    // ParÃ¢metros da mÃ¡scara
+        uniform vec2  uCenter;
+        uniform float uSize;
+        uniform int   uCircle;
+        uniform float uAspect;
+        uniform float uAlpha;
+
+        void main(){
+
+          vec4 col = texture2D(uTex, vUv);          // Cor original do render target
+          vec2 p = vUv * 2.0 - 1.0;                 // ConversÃ£o de UV [0,1] â†’ NDC [-1,1]
+          vec2 q = p - uCenter;                     // Coordenadas relativas ao centro da mÃ¡scara
+          q.x *= uAspect;
+
+          bool inside;                              // Teste de pertenÃ§a Ã  mÃ¡scara
+          if(uCircle == 1){
+            inside = (length(q) <= uSize);
+          } else {
+            vec2 a = abs(q);
+            inside = (a.x <= uSize && a.y <= uSize);
+          }
+
+          float alpha = inside ? uAlpha : 0.15;     // Opacidade final (interior vs exterior)
+          gl_FragColor = vec4(col.rgb, col.a * alpha);
+        }
+
+      `
+    });
+
+  // ============================================================
+  // Quad de ecrÃ£ completo para composiÃ§Ã£o
+  // ============================================================  
+
+    const quad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      maskMat
+    );
+    quadScene.add(quad);
+
+  // ============================================================
+  // Interface de Utilizador (UI)
+  // ============================================================
+
+    const ui = {
+      speed: document.getElementById("speed"),
+      zoom: document.getElementById("zoom"),
+      orbitMorph: document.getElementById("orbitMorph"),
+      maskSize: document.getElementById("maskSize"),
+      maskX: document.getElementById("maskX"),
+      maskY: document.getElementById("maskY"),
+      maskCircle: document.getElementById("maskCircle"),
+
+      speedV: document.getElementById("speedV"),
+      zoomV: document.getElementById("zoomV"),
+      orbitMorphV: document.getElementById("orbitMorphV"),
+      maskSizeV: document.getElementById("maskSizeV"),
+      maskXV: document.getElementById("maskXV"),
+      maskYV: document.getElementById("maskYV"),
+    };
+
+  // ============================================================
+  // SincronizaÃ§Ã£o dos valores visuais da UI
+  // ============================================================    
+
+    function syncUI(){
+      ui.speedV.textContent = (+ui.speed.value).toFixed(2);
+      ui.zoomV.textContent = (+ui.zoom.value).toFixed(2);
+      ui.orbitMorphV.textContent = (+ui.orbitMorph.value).toFixed(2);
+      ui.maskSizeV.textContent = (+ui.maskSize.value).toFixed(2);
+      ui.maskXV.textContent = (+ui.maskX.value).toFixed(2);
+      ui.maskYV.textContent = (+ui.maskY.value).toFixed(2);
+    }
+
+  // ============================================================
+  // AplicaÃ§Ã£o dos valores da UI ao sistema
+  // ============================================================
+    function applyUI(){
+      const speed = +ui.speed.value;
+      const zoom  = +ui.zoom.value;
+      const m     = +ui.orbitMorph.value;
+
+      updateOrbitMorph(m);
+      applyZoom(zoom);
+
+  // AtualizaÃ§Ã£o dos parÃ¢metros da mÃ¡scara    
+      maskMat.uniforms.uSize.value = +ui.maskSize.value;
+      maskMat.uniforms.uCenter.value.set(+ui.maskX.value, +ui.maskY.value);
+      maskMat.uniforms.uCircle.value = ui.maskCircle.checked ? 1 : 0;
+
+      syncUI();
+      return speed;
+    }
+
+  // ============================================================
+  // Eventos de UI
+  // ============================================================  
+
+    ["input","change"].forEach(evt => {
+      ui.speed.addEventListener(evt, applyUI);
+      ui.zoom.addEventListener(evt, applyUI);
+      ui.orbitMorph.addEventListener(evt, applyUI);
+      ui.maskSize.addEventListener(evt, applyUI);
+      ui.maskX.addEventListener(evt, applyUI);
+      ui.maskY.addEventListener(evt, applyUI);
+      ui.maskCircle.addEventListener(evt, applyUI);
+    });
+
+    // ============================================================
+    // Redimensionamento da janela
+    // ============================================================
+
+    function resize(){
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      renderer.setSize(w, h, false);
+
+    // DimensÃµes reais do drawing buffer
+      const W = renderer.domElement.width;
+      const H = renderer.domElement.height;
+
+      vpLeftW  = Math.max(1, Math.floor(W * 0.5));
+      vpRightW = Math.max(1, W - vpLeftW);
+      vpH      = Math.max(1, H);
+
+    // AtualizaÃ§Ã£o da cÃ¢mara perspetiva
+      camLeft.aspect = vpLeftW / vpH;
+      camLeft.updateProjectionMatrix();
+
+    // Render target da vista direita
+      if (rt) rt.dispose();
+      rt = new THREE.WebGLRenderTarget(vpRightW, vpH, {
+        depthBuffer: true,
+        stencilBuffer: false
+      });
+      maskMat.uniforms.uTex.value = rt.texture;
+      maskMat.uniforms.uAspect.value = vpRightW / vpH;
+    }
+    window.addEventListener("resize", resize);
+
+  // ============================================================
+  // InicializaÃ§Ã£o da animaÃ§Ã£o
+  // ============================================================
+
+    const clock = new THREE.Clock();
+    applyUI();
+    resize();
+
+  // ============================================================
+  // AtualizaÃ§Ã£o do tempo nos shaders
+  // ============================================================
+
+    function setTimeUniforms(t){
+      star.material.uniforms.uTime.value = t;
+      pBlue.mesh.material.uniforms.uTime.value = t;
+      pBand.mesh.material.uniforms.uTime.value = t;
+      pGreen.mesh.material.uniforms.uTime.value = t;
+      moonMat.uniforms.uTime.value = t;
+    }
+
+  // ============================================================
+  // AtualizaÃ§Ã£o da posiÃ§Ã£o orbital de um planeta
+  // ============================================================
+
+    function updatePlanetOrbit(p, dt, morph){
+      p.angle += dt * p.orbitSpeed;
+      const a = p.radius;
+      const b = p.radius * THREE.MathUtils.lerp(0.55, 1.0, morph);
+      p.mesh.position.set(
+        Math.cos(p.angle) * a,
+        0.0,
+        Math.sin(p.angle) * b
+      );
+    }
+
+  // ============================================================
+  // Ciclo principal de animaÃ§Ã£o
+  // ============================================================
+
+    function animate(){
+      requestAnimationFrame(animate);
+
+      const speed = applyUI();
+      const dt = clock.getDelta() * speed;
+      const t  = clock.elapsedTime * speed;
+
+      star.rotation.y += dt * 0.25;
+      pBlue.mesh.rotation.y  += dt * pBlue.spin;
+      pBand.mesh.rotation.y  += dt * pBand.spin;
+      pGreen.mesh.rotation.y += dt * pGreen.spin;
+
+      const m = +ui.orbitMorph.value;
+      updatePlanetOrbit(pBlue,  dt, m);
+      updatePlanetOrbit(pBand,  dt, m);
+      updatePlanetOrbit(pGreen, dt, m);
+
+      moon1Pivot.rotation.y += dt * 2.3;
+      moon2Pivot.rotation.y += dt * 1.6;
+
+      setTimeUniforms(t);
+
+      const W = renderer.domElement.width;
+      const H = renderer.domElement.height;
+      const halfW = Math.floor(W * 0.5);
+
+      renderer.setScissorTest(true);
+
+  // ==========================================================
+  // VIEWPORT ESQUERDO â€” Vista frontal (perspetiva)
+  // ==========================================================
+
+      pBlue.mesh.material.uniforms.uTopView.value  = 0.0;
+      pBand.mesh.material.uniforms.uTopView.value  = 0.0;
+      pGreen.mesh.material.uniforms.uTopView.value = 0.0;
+
+
+      renderer.setViewport(0, 0, halfW, H);
+      renderer.setScissor(0, 0, halfW, H);
+      renderer.clear(true, true, true);
+      renderer.render(scene, camLeft);
+
+  // ==========================================================
+  // VIEWPORT DIREITO â€” Vista de topo (render para texture)
+  // =========================================================
+      pBlue.mesh.material.uniforms.uTopView.value  = 1.0;
+      pBand.mesh.material.uniforms.uTopView.value  = 1.0;
+      pGreen.mesh.material.uniforms.uTopView.value = 1.0;
+
+      renderer.setRenderTarget(rt);
+      renderer.setViewport(0, 0, rt.width, rt.height);
+      renderer.setScissor(0, 0, rt.width, rt.height);
+      renderer.clear(true, true, true);
+      renderer.render(scene, camRight);
+      renderer.setRenderTarget(null);
+
+  // ==========================================================
+  // COMPOSIÃ‡ÃƒO FINAL â€” MÃ¡scara sobre a vista de topo
+  // ==========================================================
+
+      renderer.setViewport(halfW, 0, W - halfW, H);
+      renderer.setScissor(halfW, 0, W - halfW, H);
+      renderer.clear(true, true, true);
+      renderer.render(quadScene, quadCam);
+      renderer.setScissorTest(false);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
+
